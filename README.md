@@ -13,7 +13,7 @@
 打开「终端」，粘贴这一行，回车：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/binhtruongrntll-ui/mac-storage-setup/v1.0.0/mac-storage-setup.sh -o ~/mac-storage-setup.sh && bash ~/mac-storage-setup.sh
+curl -fsSL https://raw.githubusercontent.com/binhtruongrntll-ui/mac-storage-setup/main/mac-storage-setup.sh -o ~/mac-storage-setup.sh && bash ~/mac-storage-setup.sh
 ```
 
 脚本会先扫描、列出一份勾选清单，你确认后才会动手。只想看看会做什么：

@@ -13,7 +13,7 @@ Made for Macs with a 256GB / 512GB internal disk and an external SSD. Works on I
 Open Terminal, paste this line and press Return:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/binhtruongrntll-ui/mac-storage-setup/v1.0.0/mac-storage-setup.sh -o ~/mac-storage-setup.sh && bash ~/mac-storage-setup.sh
+curl -fsSL https://raw.githubusercontent.com/binhtruongrntll-ui/mac-storage-setup/main/mac-storage-setup.sh -o ~/mac-storage-setup.sh && bash ~/mac-storage-setup.sh
 ```
 
 The script scans first and shows a checklist; nothing changes until you confirm. To only see the plan:

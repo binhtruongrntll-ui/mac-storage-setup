@@ -146,7 +146,7 @@ check_volume() {
   fs="$(printf '%s\n' "$info" | awk -F': *' '/Type \(Bundle\)/{print $2; exit}')"
   pers="$(printf '%s\n' "$info" | awk -F': *' '/File System Personality/{print $2; exit}')"
   proto="$(printf '%s\n' "$info" | awk -F': *' '/Protocol:/{print $2; exit}')"
-  [ "$fs" = apfs ] || die "「$VOL_NAME」不是 APFS（现在是 ${fs:-未知}）。请先用磁盘工具抹成 APFS。" \
+  [ "$fs" = apfs ] || die "「${VOL_NAME}」不是 APFS（现在是 ${fs:-未知}）。请先用磁盘工具抹成 APFS。" \
                           "\"$VOL_NAME\" is not APFS (it is ${fs:-unknown}). Erase it as APFS in Disk Utility first."
   ok "格式：APFS" "Format: APFS"
   case "$pers" in *[Cc]ase-sensitive*)
@@ -304,11 +304,11 @@ write_zshrc_block() {
     printf 'if [ -d %s ]; then\n' "$(sq "$STATE_DIR")"
     for kv in "${ENV_LINES[@]}"; do printf '  export %s=%s\n' "${kv%%=*}" "$(sq "${kv#*=}")"; done
     printf 'else\n  echo %s >&2\nfi\n' \
-      "$(sq "$(msg "⚠️ 外置盘「$VOL_NAME」没挂载，模型和缓存暂时不可用" "⚠️ Drive \"$VOL_NAME\" is not mounted; models and caches are unavailable")")"
+      "$(sq "$(msg "⚠️ 外置盘「${VOL_NAME}」没挂载，模型和缓存暂时不可用" "⚠️ Drive \"$VOL_NAME\" is not mounted; models and caches are unavailable")")"
     printf '%s\n' "$MARK_END"
   } >> "$tmp"
   cat "$tmp" > "$ZSHRC" && rm -f "$tmp"
-  ok "环境变量已写入 $(short "$ZSHRC")（备份 $(short "$ZSHRC").bak-$TS）" \
+  ok "环境变量已写入 $(short "$ZSHRC")（备份 $(short "$ZSHRC").bak-${TS}）" \
      "Environment variables added to $(short "$ZSHRC") (backup: $(short "$ZSHRC").bak-$TS)"
 }
 
@@ -340,7 +340,7 @@ is_cloud() {   # 云同步文件夹或其中的子文件夹 / a cloud-synced fol
 
 folder_ok() {   # 主目录下的普通文件夹才能搬 / only plain folders inside the home folder
   local p="$1" b
-  case "$p" in "$HOME"/*) ;; *) warn "只支持主目录（$HOME）下的文件夹：$p" "Only folders inside $HOME are supported: $p"; return 1 ;; esac
+  case "$p" in "$HOME"/*) ;; *) warn "只支持主目录（${HOME}）下的文件夹：$p" "Only folders inside $HOME are supported: $p"; return 1 ;; esac
   [ -d "$p" ] && [ ! -L "$p" ] || { warn "不是文件夹，或已经搬过：$p" "Not a folder or already moved: $p"; return 1; }
   case "$p" in "$HOME/Library"|"$HOME/Library/"*|"$HOME/Applications"*|"$HOME/$BACKUP_PREFIX"*|"$EXT"*)
     warn "这个位置不能搬：$(short "$p")" "This location cannot be moved: $(short "$p")"; return 1 ;;
@@ -356,7 +356,7 @@ folder_ok() {   # 主目录下的普通文件夹才能搬 / only plain folders i
       warn "照片图库请用“照片”App 自己的方法搬（见结尾说明），不要用链接。" \
            "Move the Photos library with the Photos app itself (see the end), not with a link."; return 1 ;;
     "$HOME/Documents"|"$HOME/Desktop"|"$HOME/Documents/"*|"$HOME/Desktop/"*)
-      warn "「$b」在“文稿/桌面”里：如果开了 iCloud 同步，搬走后 iCloud 里那份会被删除。" \
+      warn "「${b}」在“文稿/桌面”里：如果开了 iCloud 同步，搬走后 iCloud 里那份会被删除。" \
            "\"$b\" is inside Documents/Desktop: with iCloud sync on, moving it deletes the iCloud copy."
       ask "  确定要搬？" "  Move it anyway?" n || return 1 ;;
   esac
@@ -373,7 +373,7 @@ scan_home() {
     b="$(basename "$p")"
     case "$b" in Library|Applications|Public|Desktop|Documents|Pictures|"$BACKUP_PREFIX"*) continue ;; esac
     if is_cloud "$p"; then
-      say "  跳过云同步文件夹 ~/$b（换成链接会破坏同步）" "  Skipping cloud-sync folder ~/$b (a link would break syncing)"; continue
+      say "  跳过云同步文件夹 ~/${b}（换成链接会破坏同步）" "  Skipping cloud-sync folder ~/$b (a link would break syncing)"; continue
     fi
     kb="$(kb_of "$p")"
     [ "$kb" -ge "$MIN_FOLDER_KB" ] || continue
@@ -488,7 +488,7 @@ set_unity_path() {
   if [ ! -e "$bak" ] && [ ! -e "$bak.none" ]; then
     if [ -f "$UNITY_JSON" ]; then cp "$UNITY_JSON" "$bak"; else : > "$bak.none"; fi
   fi
-  printf '"%s"' "$newp" > "$UNITY_JSON" && ok "Unity Hub 安装位置：$newp（原来：$old）" "Unity Hub install location: $newp (was: $old)"
+  printf '"%s"' "$newp" > "$UNITY_JSON" && ok "Unity Hub 安装位置：${newp}（原来：${old}）" "Unity Hub install location: $newp (was: $old)"
 }
 
 scan_system() {
@@ -549,7 +549,7 @@ summarize() {
   say ""
   say "已选 $cnt 项；要复制到外置盘约 $(human "$total")，外置盘剩余 $(human "$free")。" \
       "$cnt item(s) selected; about $(human "$total") will be copied; $(human "$free") free on the drive."
-  say "原件会先挪进 ~/$BACKUP_PREFIX-$TS，不会删除。" "Originals are moved to ~/$BACKUP_PREFIX-$TS, not deleted."
+  say "原件会先挪进 ~/$BACKUP_PREFIX-${TS}，不会删除。" "Originals are moved to ~/$BACKUP_PREFIX-$TS, not deleted."
   [ "$total" -lt $((free * 95 / 100)) ] || die "外置盘空间不够，请少选几项。" "Not enough space on the drive; select fewer items."
 }
 
@@ -631,19 +631,19 @@ finish() {
   fi
   say ""
   say "${C_B}下面几项只能在 App 里手动设置：${C_0}" "${C_B}A few settings can only be changed by hand:${C_0}"
-  say "  $n. 照片：退出“照片”→ 把「图片」里的图库拖到「$VOL_NAME」→ 按住 Option 打开“照片”选它 → 设置 → 通用 →「用作系统照片图库」" \
+  say "  $n. 照片：退出“照片”→ 把「图片」里的图库拖到「${VOL_NAME}」→ 按住 Option 打开“照片”选它 → 设置 → 通用 →「用作系统照片图库」" \
       "  $n. Photos: quit Photos → drag the library from Pictures to \"$VOL_NAME\" → hold Option while opening Photos and pick it → Settings → General → Use as System Photo Library"; n=$((n+1))
   v="$(sw_vers -productVersion 2>/dev/null)"
   case "$v" in 15.0|15.0.*) ;; 1[5-9].*|2[0-9]*)
-    say "  $n. App Store → 设置：打开「将大型 App 下载并安装到单独的磁盘」，选「$VOL_NAME」" \
+    say "  $n. App Store → 设置：打开「将大型 App 下载并安装到单独的磁盘」，选「${VOL_NAME}」" \
         "  $n. App Store → Settings: turn on installing large apps to a separate disk and pick \"$VOL_NAME\""; n=$((n+1)) ;;
   esac
   if ls -d "$APPS"/Adobe\ Photoshop* >/dev/null 2>&1; then
-    say "  $n. Photoshop → 设置 → 暂存盘：勾选「$VOL_NAME」，取消启动盘" \
+    say "  $n. Photoshop → 设置 → 暂存盘：勾选「${VOL_NAME}」，取消启动盘" \
         "  $n. Photoshop → Settings → Scratch Disks: tick \"$VOL_NAME\", untick the startup disk"; n=$((n+1))
   fi
   if [ -d "$APPS/Docker.app" ]; then
-    say "  $n. Docker Desktop → Settings → Resources → Advanced → Disk image location 改到「$VOL_NAME」" \
+    say "  $n. Docker Desktop → Settings → Resources → Advanced → Disk image location 改到「${VOL_NAME}」" \
         "  $n. Docker Desktop → Settings → Resources → Advanced → Disk image location → \"$VOL_NAME\""; n=$((n+1))
   fi
   if [ -d "$APPS/Xcode.app" ]; then
@@ -654,7 +654,7 @@ finish() {
     say "  $n. 微信聊天记录：用开源工具 AppPorts 迁移（微信在沙盒里，链接对它无效）" \
         "  $n. WeChat data: move it with the open-source AppPorts (WeChat is sandboxed, links don't work)"; n=$((n+1))
   fi
-  say "  $n. 系统设置 → 通用 → 时间机器 → 选项：把「$VOL_NAME」从排除列表删掉，外置盘才会被备份" \
+  say "  $n. 系统设置 → 通用 → 时间机器 → 选项：把「${VOL_NAME}」从排除列表删掉，外置盘才会被备份" \
       "  $n. System Settings → General → Time Machine → Options: remove \"$VOL_NAME\" from the exclusions so it gets backed up"
   say ""
   say "重新打开终端让环境变量生效。外置盘别改名，也别在使用中拔掉。" \
@@ -680,7 +680,7 @@ do_undo() {
     [ -n "$src" ] || continue
     step "$(short "$src")"
     if [ -e "$src" ] && [ ! -L "$src" ]; then ok "原位置已有内容，跳过" "Something is already there, skipped"; continue; fi
-    [ -d "$dst" ] || { warn "外置盘上找不到 $dst，跳过" "$dst not found on the drive, skipped"; bad=1; continue; }
+    [ -d "$dst" ] || { warn "外置盘上找不到 ${dst}，跳过" "$dst not found on the drive, skipped"; bad=1; continue; }
     kb="$(kb_of "$dst")"
     if [ "$kb" -ge $(( $(free_kb "$HOME") * 95 / 100 )) ]; then
       err "内置盘空间不够（需要 $(human "$kb")），跳过" "Not enough internal space (needs $(human "$kb")), skipped"; bad=1; continue
@@ -761,7 +761,7 @@ do_status() {
   [ -s "$MANIFEST" ] || { say "这块外置盘上没有迁移记录。" "No migrations are recorded on this drive."; return 0; }
   old="$(cat "$STATE_DIR/volume" 2>/dev/null)"
   if [ -n "$old" ] && [ "$old" != "$EXT" ]; then
-    warn "外置盘的位置变了（原来是 $old），运行 --relink 可以修复。" "The drive's path changed (it was $old); run --relink to fix it."
+    warn "外置盘的位置变了（原来是 ${old}），运行 --relink 可以修复。" "The drive's path changed (it was $old); run --relink to fix it."
   fi
   while IFS=$'\t' read -r mode src dst _h; do
     [ -n "$src" ] || continue
@@ -805,7 +805,7 @@ do_relink() {
   cat "$tmp" > "$MANIFEST"; rm -f "$tmp"
   if grep -qF "$MARK_BEGIN" "$ZSHRC" 2>/dev/null; then
     cp "$ZSHRC" "$ZSHRC.bak-$TS"; tmp="$(mktemp)"
-    replace_in_block "$ZSHRC" "$old/" "$new/" "「$on」" "「$VOL_NAME」" "\"$on\"" "\"$VOL_NAME\"" > "$tmp" && cat "$tmp" > "$ZSHRC"
+    replace_in_block "$ZSHRC" "$old/" "$new/" "「${on}」" "「${VOL_NAME}」" "\"$on\"" "\"$VOL_NAME\"" > "$tmp" && cat "$tmp" > "$ZSHRC"
     rm -f "$tmp"; ok "已更新 $(short "$ZSHRC") 里的路径" "Updated the paths in $(short "$ZSHRC")"
   fi
   if [ -f "$UNITY_JSON" ]; then

@@ -54,6 +54,7 @@ check '[ -L "$H/My Art" ] && [ -L "$H/.cache/huggingface" ] && [ -L "$H/.npm" ] 
 check '[ -L "$L/Developer/Xcode/Archives" ] && [ -z "$(ls -A "$L/Developer/Xcode/DerivedData")" ]' "Xcode archives linked, DerivedData cleared"
 check '[ -d "$V/Unity/Hub/Editor/2022.3.1f1/Unity.app" ] && [ ! -e "$T/Apps/Unity/Hub/Editor/2022.3.1f1" ]' "Unity editor moved"
 check '! grep -q "✗" "$O"' "no errors during setup"
+check 'grep -q "外置盘「MSS Test」没挂载" "$H/.zshrc"' "Chinese text next to variables is intact (bash 3.2)"
 check 'zsh -n "$H/.zshrc" && [ "$(HOME="$H" zsh -c "source $H/.zshrc; echo \$HF_HOME")" = "$V/AI/huggingface" ]' ".zshrc block is valid zsh and exports HF_HOME"
 check '! pmset -g | grep -q disksleep || [ "$(pmset -g | awk '"'"'$1=="disksleep"{print $2}'"'"')" = 0 ]' "disk sleep turned off"
 check '[ "$(defaults read /Library/Preferences/SystemConfiguration/autodiskmount AutomountDisksWithoutUserLogin)" = 1 ]' "mount at boot enabled"

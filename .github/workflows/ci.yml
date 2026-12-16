@@ -12,6 +12,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: ShellCheck
         run: shellcheck -s bash -S warning -e SC2088,SC1111 mac-storage-setup.sh test/e2e-macos.sh
+      - name: No $var right before non-ASCII text (bash 3.2 on macOS misreads it)
+        run: |
+          if perl -ne 'print "$ARGV:$.: $_" if /\$[A-Za-z_][A-Za-z0-9_]*[\x80-\xff]/' mac-storage-setup.sh test/e2e-macos.sh | grep .; then
+            echo 'Write ${var} instead of $var before non-ASCII characters.'; exit 1
+          fi
 
   macos:
     runs-on: macos-latest

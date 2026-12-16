@@ -7,7 +7,9 @@
 #
 #  bash mac-storage-setup.sh              扩容 / set up
 #  bash mac-storage-setup.sh --dry-run    只看计划，不动手 / preview only
+#  bash mac-storage-setup.sh --status     查看状态 / show status
 #  bash mac-storage-setup.sh --undo       撤销 / undo
+#  bash mac-storage-setup.sh --relink     外置盘改名后修复链接 / fix links after renaming the drive
 #  bash mac-storage-setup.sh --cleanup    删除迁移前的原件备份 / delete stashed originals
 #
 #  https://github.com/binhtruongrntll-ui/mac-storage-setup
@@ -31,6 +33,8 @@ MIN_CACHE_KB="${MSS_MIN_CACHE_KB:-102400}"      # 100 MB：更小的缓存不值
 MIN_FOLDER_KB="${MSS_MIN_FOLDER_KB:-1048576}"    # 1 GB：主目录里列出的大文件夹下限 / home folders listed from this size
 FAILS=0
 DRY_RUN=0
+STASHED=""
+if stat -f %z / >/dev/null 2>&1; then SIZE_FMT="-f %z"; else SIZE_FMT="-c %s"; fi
 
 case "$0" in
   */*) SCRIPT_PATH="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")" ;;
@@ -91,7 +95,11 @@ human() {
     else printf "%d KB", k }'
 }
 # 只数普通文件、文件夹和链接（socket 之类不算）/ count files, dirs and links only
-count_entries() { find "$1" \( -type f -o -type d -o -type l \) 2>/dev/null | wc -l | tr -d ' '; }
+count_entries() { find "$1" \( -type f -o -type d -o -type l \) ! -name .DS_Store 2>/dev/null | wc -l | tr -d ' '; }
+# 普通文件总字节数 / total bytes of regular files
+# shellcheck disable=SC2086
+bytes_of() { find "$1" -type f ! -name .DS_Store -print0 2>/dev/null | xargs -0 stat $SIZE_FMT 2>/dev/null | awk '{s+=$1} END{printf "%.0f\n", s}'; }
+newer_n() { find "$1" -newer "$2" ! -type d ! -name .DS_Store 2>/dev/null | wc -l | tr -d ' '; }
 sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 rev_lines() { if tail -r /dev/null >/dev/null 2>&1; then tail -r "$1"; else tac "$1"; fi; }
 short() { case "$1" in "$HOME"/*) printf '%s' "~/${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
@@ -101,6 +109,10 @@ short() { case "$1" in "$HOME"/*) printf '%s' "~/${1#"$HOME"/}" ;; *) printf '%s
 # ---------------------------------------------------------------------
 pick_volume() {
   local v info cands=() n i c
+  if [ -n "${MSS_VOLUME:-}" ]; then   # 直接指定外置盘 / pick the drive explicitly
+    [ -d "$MSS_VOLUME" ] || die "MSS_VOLUME 指向的位置不存在：$MSS_VOLUME" "MSS_VOLUME does not exist: $MSS_VOLUME"
+    EXT="${MSS_VOLUME%/}"; VOL_NAME="$(basename "$EXT")"; return 0
+  fi
   for v in "$VOLUMES_ROOT"/*; do
     [ -d "$v" ] && [ ! -L "$v" ] || continue
     info="$(diskutil info "$v" 2>/dev/null)" || continue
@@ -164,6 +176,8 @@ init_state() {
   LOG="$STATE_DIR/log-$TS.txt"
   exec > >(tee -a "$LOG") 2>&1
   say "日志：$LOG" "Log: $LOG"
+  [ -f "$STATE_DIR/volume" ] || printf '%s\n' "$EXT" > "$STATE_DIR/volume"
+  trap 'printf "\n"; warn "已中断。再次运行时会自动收拾。" "Interrupted. Running it again will tidy up."; exit 130' INT TERM
 }
 
 # ---------------------------------------------------------------------
@@ -171,16 +185,24 @@ init_state() {
 #  Core: copy → verify → stash original → (link) symlink at the old path
 # ---------------------------------------------------------------------
 record() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$MANIFEST"; }
+# 进行中标记：阶段 模式 源 目标 原件备份位置 / in-progress marker: stage mode src dst stash
+mark()   { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "${5:-}" > "$STATE_DIR/inprogress"; }
+unmark() { rm -f "$STATE_DIR/inprogress"; }
 
 stash() {   # 同一块盘内改名，瞬间完成，不删除 / instant rename on the same disk, nothing deleted
   local p="$1" name
   mkdir -p "$BACKUP_DIR" || return 1
   name="$(printf '%s' "${p#"$HOME"/}" | tr '/' '_')"
-  mv "$p" "$BACKUP_DIR/$name" 2>/dev/null || sudo mv "$p" "$BACKUP_DIR/$name"
+  STASHED="$BACKUP_DIR/$name"
+  mv "$p" "$STASHED" 2>/dev/null || sudo mv "$p" "$STASHED"
+}
+
+discard_copy() {   # 只删外置盘上这次复制出来的副本 / only ever removes our own copy on the drive
+  case "$1" in "$EXT"/?*) rm -rf "$1" 2>/dev/null || sudo rm -rf "$1" ;; esac
 }
 
 relocate() {   # relocate SRC DST [link|move]
-  local src="$1" dst="$2" mode="${3:-link}" n1 n2
+  local src="$1" dst="$2" mode="${3:-link}" n1 n2 b1 b2 pre post stamp
   if [ -L "$src" ]; then ok "已经是链接，跳过：$(short "$src")" "Already a link, skipped: $(short "$src")"; return 0; fi
   if [ ! -e "$src" ]; then
     if mkdir -p "$dst" "$(dirname "$src")" && ln -s "$dst" "$src"; then
@@ -195,21 +217,64 @@ relocate() {   # relocate SRC DST [link|move]
   fi
   say "复制中（$(human "$(kb_of "$src")")），请稍候：$(short "$src")" "Copying ($(human "$(kb_of "$src")")), please wait: $(short "$src")"
   mkdir -p "$(dirname "$dst")" || return 1
+  mark copying "$mode" "$src" "$dst"
+  stamp="$STATE_DIR/copy-started"; : > "$stamp"
+  pre="$(newer_n "$src" "$stamp")"
   ditto "$src" "$dst" || warn "复制时有个别报错，继续核对…" "Some copy errors were reported, verifying…"
+  say "核对中…" "Verifying…"
+  post="$(newer_n "$src" "$stamp")"; rm -f "$stamp"
   n1="$(count_entries "$src")"; n2="$(count_entries "$dst")"
-  if [ "$n1" != "$n2" ]; then
-    err "核对不一致（原 $n1 项 / 新 $n2 项），原件保持不动：$(short "$src")" \
-        "Verification failed ($n1 vs $n2 items); the original was left untouched: $(short "$src")"
-    err "删掉外置盘上不完整的副本后可以重跑：$dst" "Delete the incomplete copy and run again: $dst"
+  b1="$(bytes_of "$src")"; b2="$(bytes_of "$dst")"
+  if [ "$pre" != "$post" ] || [ "$n1" != "$n2" ] || [ "$b1" != "$b2" ]; then
+    if [ "$pre" != "$post" ]; then
+      err "复制期间有文件被改动，可能有程序正在使用这个文件夹：$(short "$src")" \
+          "Files changed during the copy; something may be using this folder: $(short "$src")"
+    else
+      err "核对不一致（$n1 / $n2 项，$b1 / $b2 字节）：$(short "$src")" \
+          "Verification failed ($n1 / $n2 items, $b1 / $b2 bytes): $(short "$src")"
+    fi
+    discard_copy "$dst"; unmark
+    say "原件没动，外置盘上的不完整副本已删除。关掉相关程序后可以重跑。" \
+        "The original is untouched and the incomplete copy was removed. Close related apps and run again."
     return 1
   fi
-  ok "核对一致（$n1 项）" "Verified ($n1 items)"
-  stash "$src" || { err "原件挪不走，外置盘副本保留：$(short "$src")" "Could not stash the original: $(short "$src")"; return 1; }
-  if [ "$mode" = link ]; then
-    ln -s "$dst" "$src" || { err "建立链接失败：$(short "$src")" "Could not create link: $(short "$src")"; return 1; }
+  ok "核对一致（$n1 项，$(human $((b1 / 1024)))）" "Verified ($n1 items, $(human $((b1 / 1024))))"
+  if ! stash "$src"; then
+    err "原件挪不走，已删除外置盘上的副本：$(short "$src")" "Could not stash the original; removed the copy: $(short "$src")"
+    discard_copy "$dst"; unmark; return 1
+  fi
+  mark stashed "$mode" "$src" "$dst" "$STASHED"
+  if [ "$mode" = link ] && ! ln -s "$dst" "$src"; then
+    mv "$STASHED" "$src" 2>/dev/null || sudo mv "$STASHED" "$src"
+    discard_copy "$dst"; unmark
+    err "建立链接失败，已把原件放回原处：$(short "$src")" "Could not create the link; the original was put back: $(short "$src")"
+    return 1
   fi
   record "$mode" "$src" "$dst" moved
+  unmark
   ok "完成：$(short "$src") → $dst" "Done: $(short "$src") → $dst"
+}
+
+recover() {   # 收拾上次被中断的那一步 / finish or roll back an interrupted step
+  local f="$STATE_DIR/inprogress" stage mode src dst stashed
+  [ -f "$f" ] || return 0
+  IFS=$'\t' read -r stage mode src dst stashed < "$f"
+  step "上次运行被中断，先收拾一下" "The last run was interrupted; tidying up first"
+  if [ "$stage" = copying ]; then
+    if [ -e "$src" ] && [ ! -L "$src" ] && [ -e "$dst" ]; then
+      discard_copy "$dst"
+      ok "原件还在原处，已删除没复制完的副本：$dst" "The original is still in place; removed the unfinished copy: $dst"
+    fi
+  elif [ -L "$src" ]; then
+    record "$mode" "$src" "$dst" moved; ok "已补上记录：$(short "$src")" "Record restored: $(short "$src")"
+  elif [ ! -e "$src" ] && [ -d "$dst" ]; then
+    [ "$mode" = link ] && ln -s "$dst" "$src"
+    record "$mode" "$src" "$dst" moved; ok "已补完：$(short "$src") → $dst" "Completed: $(short "$src") → $dst"
+  elif [ ! -e "$src" ] && [ -n "$stashed" ] && [ -e "$stashed" ]; then
+    mv "$stashed" "$src" 2>/dev/null || sudo mv "$stashed" "$src"
+    ok "已把原件放回原处：$(short "$src")" "Put the original back: $(short "$src")"
+  fi
+  unmark
 }
 
 # ---------------------------------------------------------------------
@@ -257,6 +322,22 @@ add_cand() {   # add_cand KIND SRC DST ENV KB ON DESC
 known() { local x; for x in "${C_SRC[@]}" "${C_DST[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
 unique_dst() { local d="$1" n=2; while [ -e "$d" ] || known "$d"; do d="$1-$n"; n=$((n+1)); done; printf '%s' "$d"; }
 
+is_cloud() {   # 云同步文件夹或其中的子文件夹 / a cloud-synced folder or a folder inside one
+  local p="$1" lc
+  while [ -n "$p" ] && [ "$p" != "$HOME" ] && [ "$p" != "/" ] && [ "$p" != "." ]; do
+    lc="$(basename "$p" | tr '[:upper:]' '[:lower:]')"
+    case "$lc" in
+      dropbox*|onedrive*|"google drive"*|"my drive"|box|"box sync"|"creative cloud files"*|"pcloud drive"|nextcloud*|owncloud*|\
+      seafile*|"nutstore files"|坚果云*|"icloud drive"*|mega|megasync*|yandex.disk*|"synology drive"*|resilio*|sync) return 0 ;;
+    esac
+    if [ -e "$p/.dropbox" ] || [ -e "$p/.dropbox.cache" ] || [ -d "$p/.sync" ] || [ -e "$p/.stfolder" ] \
+       || [ -e "$p/.SynologyWorkingDirectory" ]; then return 0; fi
+    if ls "$p"/.sync_*.db "$p"/._sync_*.db >/dev/null 2>&1; then return 0; fi
+    p="$(dirname "$p")"
+  done
+  return 1
+}
+
 folder_ok() {   # 主目录下的普通文件夹才能搬 / only plain folders inside the home folder
   local p="$1" b
   case "$p" in "$HOME"/*) ;; *) warn "只支持主目录（$HOME）下的文件夹：$p" "Only folders inside $HOME are supported: $p"; return 1 ;; esac
@@ -264,6 +345,11 @@ folder_ok() {   # 主目录下的普通文件夹才能搬 / only plain folders i
   case "$p" in "$HOME/Library"|"$HOME/Library/"*|"$HOME/Applications"*|"$HOME/$BACKUP_PREFIX"*|"$EXT"*)
     warn "这个位置不能搬：$(short "$p")" "This location cannot be moved: $(short "$p")"; return 1 ;;
   esac
+  if is_cloud "$p"; then
+    warn "这是云同步文件夹（或在其中），换成链接会破坏同步，不能搬：$(short "$p")" \
+         "This is a cloud-sync folder (or inside one); a link would break syncing, so it can't be moved: $(short "$p")"
+    return 1
+  fi
   b="$(basename "$p")"
   case "$p" in
     "$HOME/Pictures"|*.photoslibrary|*.photoslibrary/*)
@@ -286,6 +372,9 @@ scan_home() {
     [ -d "$p" ] && [ ! -L "$p" ] || continue
     b="$(basename "$p")"
     case "$b" in Library|Applications|Public|Desktop|Documents|Pictures|"$BACKUP_PREFIX"*) continue ;; esac
+    if is_cloud "$p"; then
+      say "  跳过云同步文件夹 ~/$b（换成链接会破坏同步）" "  Skipping cloud-sync folder ~/$b (a link would break syncing)"; continue
+    fi
     kb="$(kb_of "$p")"
     [ "$kb" -ge "$MIN_FOLDER_KB" ] || continue
     case "$b" in Downloads|Movies|Music) on=0 ;; *) on=1 ;; esac
@@ -468,6 +557,7 @@ summarize() {
 #  执行 / Run
 # ---------------------------------------------------------------------
 preflight() {
+  [ "${MSS_SKIP_APP_CHECK:-0}" = 1 ] && return 0
   local pat='/(Xcode|Unity|Unity Hub|Ollama|LM Studio|Visual Studio Code|Cursor|Docker|Blender|Steam|PyCharm[^/]*|IntelliJ IDEA[^/]*|Android Studio)\.app/|/ollama$'
   local running a
   while :; do
@@ -569,6 +659,7 @@ finish() {
   say ""
   say "重新打开终端让环境变量生效。外置盘别改名，也别在使用中拔掉。" \
       "Open a new Terminal window to load the new variables. Don't rename the drive or unplug it while in use."
+  say "查看状态：bash $(sq "$SCRIPT_PATH") --status" "Check status: bash $(sq "$SCRIPT_PATH") --status"
   say "全部撤销：bash $(sq "$SCRIPT_PATH") --undo" "Undo everything: bash $(sq "$SCRIPT_PATH") --undo"
 }
 
@@ -629,9 +720,11 @@ do_undo() {
 #  --cleanup：删除原件备份，真正腾出空间 / delete stashed originals to free space
 # ---------------------------------------------------------------------
 do_cleanup() {
-  local b found=0
+  local b found=0 drive=0
   step "删除迁移前的原件备份" "Delete stashed originals"
-  ls -d "$VOLUMES_ROOT"/*/"$STATE_NAME" >/dev/null 2>&1 || die \
+  if [ -n "${MSS_VOLUME:-}" ]; then [ -d "$MSS_VOLUME/$STATE_NAME" ] && drive=1
+  elif ls -d "$VOLUMES_ROOT"/*/"$STATE_NAME" >/dev/null 2>&1; then drive=1; fi
+  [ "$drive" = 1 ] || die \
     "外置盘没接上。先接好外置盘、确认文件都正常，再删备份。" "The external drive is not connected. Connect it and check your files before deleting the backups."
   for b in "$HOME/$BACKUP_PREFIX"-*; do
     [ -d "$b" ] || continue
@@ -647,9 +740,87 @@ do_cleanup() {
   done
 }
 
+# ---------------------------------------------------------------------
+#  --status / --relink
+# ---------------------------------------------------------------------
+moved_drive() { [ -f "$STATE_DIR/volume" ] && [ "$(cat "$STATE_DIR/volume")" != "$EXT" ]; }
+
+replace_in_block() {   # replace_in_block FILE OLD1 NEW1 [OLD2 NEW2 [OLD3 NEW3]]：只改标记块里的文字
+  awk -v b="$MARK_BEGIN" -v e="$MARK_END" -v o1="$2" -v n1="$3" -v o2="${4:-}" -v n2="${5:-}" -v o3="${6:-}" -v n3="${7:-}" '
+    function rep(s, o, n,   i, r) { if (o == "") return s; r = ""
+      while ((i = index(s, o)) > 0) { r = r substr(s, 1, i - 1) n; s = substr(s, i + length(o)) }
+      return r s }
+    $0 == b { inb = 1 }
+    inb { print rep(rep(rep($0, o1, n1), o2, n2), o3, n3); if ($0 == e) inb = 0; next }
+    { print }' "$1"
+}
+
+do_status() {
+  local mode src dst _h okn=0 badn=0 seen="|" old b
+  step "迁移状态：$VOL_NAME" "Status: $VOL_NAME"
+  [ -s "$MANIFEST" ] || { say "这块外置盘上没有迁移记录。" "No migrations are recorded on this drive."; return 0; }
+  old="$(cat "$STATE_DIR/volume" 2>/dev/null)"
+  if [ -n "$old" ] && [ "$old" != "$EXT" ]; then
+    warn "外置盘的位置变了（原来是 $old），运行 --relink 可以修复。" "The drive's path changed (it was $old); run --relink to fix it."
+  fi
+  while IFS=$'\t' read -r mode src dst _h; do
+    [ -n "$src" ] || continue
+    case "$seen" in *"|$src|"*) continue ;; esac
+    seen="$seen$src|"
+    if [ "$mode" = link ]; then
+      if [ -L "$src" ] && [ -e "$src" ]; then ok "$(short "$src") → $(readlink "$src")"; okn=$((okn+1))
+      elif [ -L "$src" ]; then err "链接失效：$(short "$src") → $(readlink "$src")" "Broken link: $(short "$src") → $(readlink "$src")"; badn=$((badn+1))
+      elif [ -e "$src" ]; then say "  已在内置盘上：$(short "$src")" "  Back on the internal disk: $(short "$src")"
+      else err "不见了：$(short "$src")" "Missing: $(short "$src")"; badn=$((badn+1)); fi
+    elif [ -d "$dst" ]; then ok "$(short "$src") → $dst"; okn=$((okn+1))
+    else err "外置盘上找不到：$dst" "Not found on the drive: $dst"; badn=$((badn+1)); fi
+  done < "$MANIFEST"
+  if grep -qF "$MARK_BEGIN" "$ZSHRC" 2>/dev/null; then ok "环境变量已写入 $(short "$ZSHRC")" "Environment variables are set in $(short "$ZSHRC")"; fi
+  for b in "$HOME/$BACKUP_PREFIX"-*; do
+    [ -d "$b" ] || continue
+    warn "原件备份 $(short "$b")（$(human "$(kb_of "$b")")）还在，确认没问题后运行 --cleanup" \
+         "Stashed originals $(short "$b") ($(human "$(kb_of "$b")")) are still there; run --cleanup once all is well"
+  done
+  say ""
+  if [ "$badn" -eq 0 ]; then ok "$okn 项正常" "$okn item(s) OK"; else err "$okn 项正常，$badn 项有问题" "$okn OK, $badn with problems"; fi
+}
+
+do_relink() {
+  local old new="$EXT" on tmp mode src dst h nd n=0 js
+  old="$(cat "$STATE_DIR/volume" 2>/dev/null)"
+  [ -n "$old" ] || die "没有外置盘原来位置的记录。" "There is no record of the drive's previous path."
+  if [ "$old" = "$new" ]; then ok "外置盘位置没变，不需要修复。" "The drive's path hasn't changed; nothing to fix."; return 0; fi
+  on="$(basename "$old")"
+  step "外置盘改过名，修复链接：$old → $new" "The drive was renamed; relinking: $old → $new"
+  tmp="$(mktemp)" || return 1
+  while IFS=$'\t' read -r mode src dst h; do
+    [ -n "$src" ] || continue
+    case "$dst" in "$old"/*) nd="$new/${dst#"$old"/}" ;; *) nd="$dst" ;; esac
+    if [ "$mode" = link ] && [ -L "$src" ] && [ "$(readlink "$src")" != "$nd" ]; then
+      if rm -f "$src" && ln -s "$nd" "$src"; then ok "$(short "$src") → $nd"; n=$((n+1))
+      else err "修复失败：$(short "$src")" "Could not fix: $(short "$src")"; fi
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$mode" "$src" "$nd" "$h" >> "$tmp"
+  done < "$MANIFEST"
+  cat "$tmp" > "$MANIFEST"; rm -f "$tmp"
+  if grep -qF "$MARK_BEGIN" "$ZSHRC" 2>/dev/null; then
+    cp "$ZSHRC" "$ZSHRC.bak-$TS"; tmp="$(mktemp)"
+    replace_in_block "$ZSHRC" "$old/" "$new/" "「$on」" "「$VOL_NAME」" "\"$on\"" "\"$VOL_NAME\"" > "$tmp" && cat "$tmp" > "$ZSHRC"
+    rm -f "$tmp"; ok "已更新 $(short "$ZSHRC") 里的路径" "Updated the paths in $(short "$ZSHRC")"
+  fi
+  if [ -f "$UNITY_JSON" ]; then
+    js="$(tr -d '"\r\n' < "$UNITY_JSON")"
+    case "$js" in "$old"/*)
+      printf '"%s"' "$new/${js#"$old"/}" > "$UNITY_JSON" && ok "已更新 Unity Hub 安装位置" "Updated the Unity Hub install location" ;;
+    esac
+  fi
+  printf '%s\n' "$new" > "$STATE_DIR/volume"
+  ok "修复了 $n 个链接" "Fixed $n link(s)"
+}
+
 usage() {
-  say "用法：bash mac-storage-setup.sh [--dry-run | --undo | --cleanup]" \
-      "Usage: bash mac-storage-setup.sh [--dry-run | --undo | --cleanup]"
+  say "用法：bash mac-storage-setup.sh [--dry-run | --status | --undo | --relink | --cleanup]" \
+      "Usage: bash mac-storage-setup.sh [--dry-run | --status | --undo | --relink | --cleanup]"
   exit 0
 }
 
@@ -659,8 +830,7 @@ main() {
   case "${1:-}" in
     "") ;;
     --dry-run) DRY_RUN=1 ;;
-    --undo) mode=undo ;;
-    --cleanup) mode=cleanup ;;
+    --status|--undo|--relink|--cleanup) mode="${1#--}" ;;
     *) usage ;;
   esac
   [ "$(uname -s)" = Darwin ] || die "只能在 macOS 上运行。" "This script only runs on macOS."
@@ -669,11 +839,16 @@ main() {
   say "${C_B}mac-storage-setup $VERSION${C_0}"
   say "把大文件夹、AI 模型和开发缓存搬到外置 SSD，原位置留下链接，路径都不用改。先列计划，你确认后才动手。" \
       "Moves big folders, AI models and dev caches to an external SSD and leaves links behind, so paths keep working. Nothing changes until you confirm."
-  pick_volume; check_volume
+  pick_volume
+  STATE_DIR="$EXT/$STATE_NAME"; MANIFEST="$STATE_DIR/manifest.tsv"; LOG="-"
+  if [ "$mode" = status ]; then do_status; pause_exit 0; fi
+  [ "$mode" = setup ] && check_volume
   if [ "$DRY_RUN" = 1 ]; then
-    STATE_DIR="$EXT/$STATE_NAME"; MANIFEST="$STATE_DIR/manifest.tsv"; LOG="-"
+    moved_drive && warn "外置盘改过名，正式运行时会先自动修复链接。" "The drive was renamed; a real run fixes the links first."
   else
-    init_state
+    init_state; recover
+    if [ "$mode" = relink ]; then do_relink; pause_exit 0; fi
+    moved_drive && do_relink
   fi
   if [ "$mode" = undo ]; then do_undo; pause_exit 0; fi
   scan_home; add_custom; scan_caches; scan_xcode; scan_unity; scan_system
